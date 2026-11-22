@@ -14,7 +14,7 @@ conda activate /global/common/software/m1867/python/lp_env/easy
 # Set up paths and parameters
 ROOT_DIR="/global/cfs/cdirs/m4581/gsharing/hackathon"
 TRACK_FILE="${ROOT_DIR}/tracking/mcs/um_glm_n2560_RAL3p3/stats/mcs_tracks_final_20200201.0000_20210301.0000.nc" #UM
-OUTPUT_DIR="/pscratch/sd/p/paccini/temp/hackathon/updated_environmental_variables/UM_all"
+OUTPUT_DIR="/pscratch/sd/p/paccini/temp/hackathon/updated_environmental_variables/UM_all/new_BL_components/" # Output directory for extracted variables
 
 # PRECOMPUTED LAND FRACTION DATA (from get_land_fractions.py output)
 LAND_FRACTION_FILE="" #"/pscratch/sd/p/paccini/temp/hackathon/updated_land_fractions/mcs_land_fractions_um_glm_n2560_RAL3p3_zoom8_summary.parquet"
@@ -37,7 +37,7 @@ MIN_LON="-180"
 MAX_LON="180"
 
 # Set radii for circular areas (in degrees)
-RADII="5,3.5,2"
+RADII="2" #5,3.5,2
 
 # Set track latitude/longitude variables
 LAT_VAR="meanlat"

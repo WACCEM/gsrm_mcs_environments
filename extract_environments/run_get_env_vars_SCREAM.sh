@@ -2,10 +2,10 @@
 #SBATCH -N 1
 #SBATCH -C cpu
 #SBATCH -q debug
-#SBATCH -t 00:30:00
+#SBATCH -t 00:15:00
 #SBATCH -J extract_scream
 #SBATCH -A m1867
-#SBATCH --mail-user=laura.paccini@pnnl.gov
+#SBATCH --mail-user=lpaccini@pucp.edu.pe
 #SBATCH --mail-type=FAIL,END
 
 # NOTE: For processing full year (recommended), 30 min should be sufficient
@@ -52,15 +52,15 @@ BATCH_SIZE="500"
 MODEL_TIME_FREQ="3H"  # Model output frequency (1H, 3H, 6H, etc.) - SCREAM is 3-hourly
 
 # Pre-computed variable options (leave empty if not using pre-computed data)
-PRECOMPUTED_DIR="/global/cfs/cdirs/wcm_shr/hk25/output_buoyancy/scream_ne120"  # Directory with pre-computed files, e.g. /pscratch/sd/p/paccini/temp/hackathon/prw/${CATALOG_MODEL}_PT3H or /pscratch/sd/p/paccini/temp/hackathon/wind_shear/SCREAM
-PRECOMPUTED_PATTERN="scream_ne120_2layers_BLcomponents_hp8_3H"  # Filename pattern (optional), e.g. "scream_ne120_wind_shear_hp8_3H"
-TIME_RES="PT3H"  # Time resolution of pre-computed files, e.g. "PT3H"
+# PRECOMPUTED_DIR="/global/cfs/cdirs/wcm_shr/hk25/output_buoyancy/scream_ne120"  # Directory with pre-computed files, e.g. /pscratch/sd/p/paccini/temp/hackathon/prw/${CATALOG_MODEL}_PT3H or /pscratch/sd/p/paccini/temp/hackathon/wind_shear/SCREAM
+# PRECOMPUTED_PATTERN="scream_ne120_2layers_BLcomponents_hp8_3H"  # Filename pattern (optional), e.g. "scream_ne120_wind_shear_hp8_3H"
+# TIME_RES="PT3H"  # Time resolution of pre-computed files, e.g. "PT3H"
 
 # Set variables to extract
 # VARIABLES=( "prw")  # 2D variables: Add more as needed: "tas" "hflsd" "clt" "huss"
 # VARIABLES=("rh500") # 3D slices variables: "omega500" "omega850" "rh850" "rh500" 
-# VARIABLES=("low_shear_magnitude_975hPa-800hPa" "deep_shear_magnitude_850hPa-400hPa") # 3D variables: "ta" "omega" "hus" 
-VARIABLES=("BL_CAPE" "BL_SUBSAT") # "thetae_bl" "thetae_lt_sat"
+VARIABLES=("ta") # 3D variables: "ta" "omega" "hus" "low_shear_magnitude_975hPa-800hPa" "deep_shear_magnitude_850hPa-400hPa"
+# VARIABLES=("BL_TOT") # "thetae_bl" "thetae_lt_sat" BL_CAPE" "BL_SUBSAT
 # NOTE: For relative humidity (hur):
 # - If 'hur' is not available in the model output, it will be automatically computed
 #   from pressure, temperature (ta), and specific humidity (hus) using the
@@ -68,7 +68,7 @@ VARIABLES=("BL_CAPE" "BL_SUBSAT") # "thetae_bl" "thetae_lt_sat"
 # - This is particularly useful for models like SCREAM that don't provide hur directly
 
 # 3D variable options (for pressure level data)
-PRESSURE_LEVELS=("") #850,800,750,700,600,500
+PRESSURE_LEVELS=("1000") #850,800,750,700,600,500
 
 # Vertical velocity conversion options
 CONVERT_OMEGA_TO_WA=""  # Set to "--convert_omega_to_wa" to convert omega to wa

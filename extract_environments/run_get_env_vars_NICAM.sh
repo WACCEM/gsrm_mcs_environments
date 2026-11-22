@@ -1,11 +1,11 @@
 #!/bin/bash
 #SBATCH -N 1
 #SBATCH -C cpu
-#SBATCH -q regular
-#SBATCH -t 01:00:00
+#SBATCH -q debug
+#SBATCH -t 00:30:00
 #SBATCH -J extract_nicam
 #SBATCH -A m1867
-#SBATCH --mail-user=laura.paccini@pnnl.gov
+#SBATCH --mail-user=lpaccini@pucp.edu.pe
 #SBATCH --mail-type=FAIL,END
 
 module load python
@@ -14,7 +14,7 @@ conda activate /global/common/software/m1867/python/lp_env/easy
 # Set up paths and parameters
 ROOT_DIR="/global/cfs/cdirs/m4581/gsharing/hackathon"
 TRACK_FILE="/pscratch/sd/w/wcmca1/hackathon/mcs/nicam_gl11/stats/mcs_tracks_final_20200301.0000_20210301.0000.nc" #NICAM
-OUTPUT_DIR="/pscratch/sd/p/paccini/temp/hackathon/updated_environmental_variables/NICAM_all"
+OUTPUT_DIR="/pscratch/sd/p/paccini/temp/hackathon/updated_environmental_variables/NICAM_all/resampled_3h/" # Output directory for extracted variables
 
 # PRECOMPUTED LAND FRACTION DATA (from get_land_fractions.py output)
 LAND_FRACTION_FILE="" #/pscratch/sd/p/paccini/temp/hackathon/updated_land_fractions/mcs_land_fractions_icon_d3hp003_zoom8_summary.parquet" # for ICON
@@ -37,7 +37,7 @@ MIN_LON="-180"
 MAX_LON="180"
 
 # Set radii for circular areas (in degrees)
-RADII="5,3.5,2"
+RADII="2"
 
 # Set track latitude/longitude variables
 LAT_VAR="meanlat"
@@ -50,18 +50,19 @@ BATCH_SIZE="500"
 MODEL_TIME_FREQ="6H"  # Model output frequency (1H, 3H, 6H, etc.) - ICON is 6-hourly for 3D
 
 # Pre-computed variable options (leave empty if not using pre-computed data)
-PRECOMPUTED_DIR="/global/cfs/cdirs/wcm_shr/hk25/output_buoyancy/nicam_gl11/"  # Directory with pre-computed files /pscratch/sd/p/paccini/temp/hackathon/wind_shear/NICAM/
-PRECOMPUTED_PATTERN="nicam_gl11_2layers_BLcomponents_hp8_6H"  # Filename pattern (optional), e.g. "nicam_gl11_wind_shear_hp8_6H"
-TIME_RES="PT6H"  # Time resolution of pre-computed files, e.g. "PT6H"
+# PRECOMPUTED_DIR="/pscratch/sd/p/paccini/temp/hackathon/new_wind_shear/NICAM/"  # Directory with pre-computed files /pscratch/sd/p/paccini/temp/hackathon/new_wind_shear/NICAM/, /global/cfs/cdirs/wcm_shr/hk25/output_buoyancy/nicam_gl11/
+# PRECOMPUTED_PATTERN="nicam_gl11_wind_shear_hp8_6H"  # Filename pattern (optional), e.g. "nicam_gl11_wind_shear_hp8_6H", " nicam_gl11_2layers_BLcomponents_hp8_6H"
+# TIME_RES="PT6H"  # Time resolution of pre-computed files, e.g. "PT6H"
 
 # 3D variable options (for pressure level data)
-PRESSURE_LEVELS=("")  # For 3D variables, specify levels: "850,800,750,700,600,500"
-CONVERT_WA_TO_OMEGA=""  # Set to "--convert_wa_to_omega" to convert wa to omega
+PRESSURE_LEVELS=("850")  # For 3D variables, specify levels: "850,800,750,700,600,500"
+CONVERT_WA_TO_OMEGA="--convert_wa_to_omega"  # Set to "--convert_wa_to_omega" to convert wa to omega
 
 # Set variables to extract
 # VARIABLES=("prw")  # Add more as needed: "tas" "hflsd" "clt"  "prw"
-# VARIABLES=("low_shear_magnitude_975hPa-800hPa" "deep_shear_magnitude_850hPa-400hPa") #"wa, hur, deep_shear_magnitude
-VARIABLES=( "BL_TOT" "BL_CAPE" "BL_SUBSAT") # "thetae_bl"
+VARIABLES=("wa") # "hus"
+# VARIABLES=("low_shear_magnitude_975hPa-800hPa" "deep_shear_magnitude_850hPa-400hPa") #"wa, hur, deep_shear_magnitude low_shear_magnitude_975hPa-800hPa" "deep_shear_magnitude_850hPa-400hPa
+# VARIABLES=( "BL_TOT" "BL_CAPE" "BL_SUBSAT") # "thetae_bl"
 
 # Define date range for processing
 DATE_RANGES=(
@@ -107,7 +108,7 @@ if [ -n "$MODEL_TIME_FREQ" ]; then
 fi
 
 if [ -n "$LAND_FRACTION_FILE" ] && [ -n "$LAND_THRESHOLD" ]; then
-    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars.py \
+    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars_resample-test.py \
       --catalog_url "$CATALOG_URL" \
       --current_location "$CURRENT_LOCATION" \
       --catalog_model "$CATALOG_MODEL" \
@@ -129,7 +130,7 @@ if [ -n "$LAND_FRACTION_FILE" ] && [ -n "$LAND_THRESHOLD" ]; then
       --land_threshold "$LAND_THRESHOLD" \
       $OPTIONAL_PARAMS
 elif [ -n "$LAND_FRACTION_FILE" ]; then
-    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars.py \
+    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars_resample-test.py \
       --catalog_url "$CATALOG_URL" \
       --current_location "$CURRENT_LOCATION" \
       --catalog_model "$CATALOG_MODEL" \
@@ -150,7 +151,7 @@ elif [ -n "$LAND_FRACTION_FILE" ]; then
       --land_fraction_file "$LAND_FRACTION_FILE" \
       $OPTIONAL_PARAMS
 else
-    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars.py \
+    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars_resample-test.py \
       --catalog_url "$CATALOG_URL" \
       --current_location "$CURRENT_LOCATION" \
       --catalog_model "$CATALOG_MODEL" \
