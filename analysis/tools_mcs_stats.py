@@ -98,7 +98,7 @@ def evolution_by_radius(df, stat_var='mean', #min_duration=6, time_range=(-24, 2
     Returns:
     --------
     pandas.DataFrame
-        DataFrame with columns for radius, time_offset_hours, mean, std, and count
+        DataFrame with columns for radius, time_offset_hours, mean, median, std, count, q25, and q75
     """
 
     
@@ -128,8 +128,11 @@ def evolution_by_radius(df, stat_var='mean', #min_duration=6, time_range=(-24, 2
     all_radii = []
     all_times = []
     all_means = []
+    all_medians = []
     all_stds = []
     all_counts = []
+    all_q25 = []
+    all_q75 = []
     
     # Process each radius
     for radius in radii:
@@ -142,16 +145,23 @@ def evolution_by_radius(df, stat_var='mean', #min_duration=6, time_range=(-24, 2
             all_radii.append(radius)
             all_times.append(time)
             all_means.append(group[stat_var].mean())
+            all_medians.append(group[stat_var].median())
             all_stds.append(group[stat_var].std())
             all_counts.append(len(group))
+            # Inter-quartile range across tracks, used for variability shading
+            all_q25.append(group[stat_var].quantile(0.25))
+            all_q75.append(group[stat_var].quantile(0.75))
         
     # Create result DataFrame
     result_df = pd.DataFrame({
         'radius': all_radii,
         'time_offset_hours': all_times,
         'mean': all_means,
+        'median': all_medians,
         'std': all_stds,
-        'count': all_counts
+        'count': all_counts,
+        'q25': all_q25,
+        'q75': all_q75
     })
     
     # Sort by radius and time
@@ -995,10 +1005,14 @@ def plot_multi_variable_all_comparison(variable_dfs_dict,
 
 
 def plot_single_radius_comparison(variable_dfs_dict,
+                                  var2plot='mean',
                                   radius=2.0,
                                   nrows=None, ncols=None, figsize=None,
                                   time_range=(-24, 24), xlimi=-24, xlimf=24,
-                                  variable_units=None, share_y=False, fontsize=10,suptitle=False):
+                                  variable_units=None, share_y=False, 
+                                  fontsize=10,suptitle=False,
+                                  var_order=None, panel_labels=None,
+                                  iqr_models=None, iqr_alpha=0.6):
     """
     Plot the evolution of multiple variables for a single radius, comparing multiple models.
     Each subplot shows one variable with all available models that have that variable.
@@ -1009,6 +1023,8 @@ def plot_single_radius_comparison(variable_dfs_dict,
     variable_dfs_dict : dict
         Dictionary where keys are model names and values are dictionaries mapping
         variable names to their evolution DataFrames.
+    var2plot : str, dafault = 'mean'
+        Statistic name to plot: mean, median or std 
     radius : float, default=2.0
         The specific radius in degrees to plot.
     nrows, ncols : int, optional
@@ -1023,12 +1039,26 @@ def plot_single_radius_comparison(variable_dfs_dict,
         Whether to share y-axis limits across all subplots.
     fontsize : int, default=10
         Base font size for plot elements.
+    var_order : list of str, optional
+        Explicit subplot order (row-major). Overrides the default alphabetical order.
+        Variables not present in variable_dfs_dict are skipped.
+    panel_labels : dict, optional
+        Maps variable name -> display name used for lettered subplot titles
+        (e.g. {'prw': 'TCWV'} -> title "a) TCWV"). When provided, titles are
+        left-aligned as "<letter>) <label>" and y-axis labels show only the unit.
+    iqr_models : list of str, optional
+        Model names (as used in variable_dfs_dict) for which to shade the
+        inter-quartile range (q25-q75 columns from evolution_by_radius) behind
+        the line.
+    iqr_alpha : float, default=0.6
+        Alpha (opacity) used for the IQR shading.
 
     Returns:
     --------
     matplotlib.figure.Figure
         Figure object containing the multi-panel comparison plot.
     """
+    import string
     import matplotlib.pyplot as plt
     import numpy as np
     from matplotlib.lines import Line2D
@@ -1044,9 +1074,13 @@ def plot_single_radius_comparison(variable_dfs_dict,
     }
 
     # Collect all unique variables across all models
-    all_variables = sorted({
+    available_variables = {
         var for model_vars in variable_dfs_dict.values() for var in model_vars.keys()
-    })
+    }
+    if var_order is not None:
+        all_variables = [var for var in var_order if var in available_variables]
+    else:
+        all_variables = sorted(available_variables)
     
     n_vars = len(all_variables)
     if n_vars == 0:
@@ -1111,14 +1145,21 @@ def plot_single_radius_comparison(variable_dfs_dict,
                 
                 model_color = model_colors.get(model_name, 'black')
                 
-                ax.plot(df_filtered['time_offset_hours'], df_filtered['mean'],
+                if iqr_models and model_name in iqr_models and {'q25', 'q75'}.issubset(df_filtered.columns):
+                    ax.fill_between(df_filtered['time_offset_hours'],
+                                    df_filtered['q25'], df_filtered['q75'],
+                                    color=model_color, alpha=iqr_alpha,
+                                    linewidth=0, zorder=1)
+                
+                ax.plot(df_filtered['time_offset_hours'], df_filtered[var2plot],
                         linestyle='-',
                         marker='o',
                         color=model_color,
                         linewidth=2,
                         markersize=4,
                         alpha=0.8,
-                        label=model_name)
+                        label=model_name,
+                        zorder=2)
 
         # Format the subplot only if it has data
         if variable_has_data:
@@ -1128,14 +1169,20 @@ def plot_single_radius_comparison(variable_dfs_dict,
             # Only add xlabel to subplots in the bottom row
             # The starting index for the last row is (nrows - 1) * ncols
             if i >= (nrows - 1) * ncols:
-                ax.set_xlabel('Time Relative to MCS Initiation (hours)', fontsize=fontsize)
+                ax.set_xlabel('Hours relative to MCS initiation', fontsize=fontsize)
             # --- MODIFICATION END ---
             
             ax.set_xlim(xlimi, xlimf)
-            ylabel = f'{var_name} ({variable_units[var_name]})' if variable_units and var_name in variable_units else var_name
-            ax.set_ylabel(ylabel, fontsize=fontsize)
-            ax.set_title('')
-            # ax.set_title(var_name, fontsize=fontsize + 1)
+            if panel_labels is not None:
+                # y-axis shows only the unit; the variable name lives in the title
+                ax.set_ylabel(variable_units.get(var_name, '') if variable_units else '', fontsize=fontsize)
+                letter = string.ascii_lowercase[i]
+                label = panel_labels.get(var_name, var_name)
+                ax.set_title(f'{letter}) {label}', loc='left', fontsize=fontsize + 1)
+            else:
+                ylabel = f'{var_name} ({variable_units[var_name]})' if variable_units and var_name in variable_units else var_name
+                ax.set_ylabel(ylabel, fontsize=fontsize)
+                ax.set_title('')
             ax.grid(True, alpha=0.3)
             ax.tick_params(axis='both', which='major', labelsize=fontsize - 2)
         else:
@@ -1577,18 +1624,25 @@ def prepare_correlation_data(
     VARIABLE_LABELS = {
         # Moisture
         'prw': 'TCWV',
-        'rh850': '850 hPa RH',
-        'rh500': '500 hPa RH',
-        'free_rh': '850-500 hPa RH',
         'q850': '850 hPa Qv',
         'q500': '500 hPa Qv',
+        'rh850': '850 hPa RH',
+        # 'rh500': '500 hPa RH',
+        'free_rh': '850-500 hPa RH',
+
+        # Thermodynamics
+        'BL_CAPE': 'BL$_{CAPE}$',
+        'BL_SUBSAT': 'BL$_{subsat}$',
+        
         # Dynamics
         'omega850': r'850 hPa $\omega$',
         'omega500': r'500 hPa $\omega$',
         'lShear': 'low-layer shear',
         'dShear': 'deep-layer shear',
-        # Predictand
-        'total_total_rain': 'total rain'
+
+        
+        # # Predictand
+        # 'total_total_rain': 'total rain'
     }
     
     # If no variables specified, use all except predictand
@@ -1698,9 +1752,13 @@ def plot_custom_correlogram(
     
     # Define variable groups (using pretty labels)
     var_groups = [
-        ['total rain'],  # Predictand
-        ['TCWV', '850 hPa RH', '500 hPa RH', '850-500 hPa RH', '850 hPa Qv', '500 hPa Qv'],  # Moisture
-        [r'850 hPa $\omega$', r'500 hPa $\omega$', 'low-layer shear', 'deep-layer shear'],  # Dynamics
+        ['TCWV', '850 hPa Qv', '500 hPa Qv', '850 hPa RH', '850-500 hPa RH'],  # Moisture
+        ['BL$_{CAPE}$', 'BL$_{subsat}$'],  # Thermodynamics
+    [r'850 hPa $\omega$', r'500 hPa $\omega$', 'low-layer shear', 'deep-layer shear'],  # Dynamics
+    
+    #     ['total rain'],  # Predictand
+    #     ['TCWV', '850 hPa RH', '500 hPa RH', '850-500 hPa RH', '850 hPa Qv', '500 hPa Qv'],  # Moisture
+    #     [r'850 hPa $\omega$', r'500 hPa $\omega$', 'low-layer shear', 'deep-layer shear'],  # Dynamics
     ]
     
     # Filter var_groups to only include columns that exist in corr_df
@@ -1710,8 +1768,8 @@ def plot_custom_correlogram(
         if len(filtered_group) > 0:
             var_groups_filtered.append(filtered_group)
     
-    group_colors = ['black','teal', 'purple', ]
-    group_names = [ 'Predictand','Moisture', 'Dynamics']
+    group_colors = ['teal', 'darkorange','purple', ] #['black','teal', 'purple', ]
+    group_names = ['Moisture', 'Thermodynamics','Dynamics',  ] #[ 'Predictand','Moisture', 'Dynamics']
     
     # Trim colors and names to match filtered groups
     group_colors = group_colors[:len(var_groups_filtered)]
@@ -1740,7 +1798,8 @@ def plot_custom_correlogram(
     
     return fig, ax
 
-def get_common_overlap(data_dict, models, crit='all', var='prw', low_p=10, high_p=90):
+# def get_common_overlap(data_dict, models, crit='all', var='prw', low_p=10, high_p=90):
+def get_common_overlap(data_dict, models, var='prw', low_p=10, high_p=90):    
     """
     Calculates the intersection of ranges [P_low, P_high] across all models.
     """
@@ -1752,13 +1811,13 @@ def get_common_overlap(data_dict, models, crit='all', var='prw', low_p=10, high_
     for model in models:
         # --- FIX: Access dictionary dynamically using 'crit' ---
         try:
-            df = data_dict[model][crit][var]
+            df = data_dict[model][var] #[crit]
         except KeyError:
-            print(f"Warning: Data not found for {model} -> {crit} -> {var}")
+            print(f"Warning: Data not found for {model} -> {var}") # -> {crit}
             return None, None
 
         if df is None:
-            print(f"Warning: DataFrame is None for {model} -> {crit} -> {var}")
+            print(f"Warning: DataFrame is None for {model} -> {var}") #{model} -> {crit} -> {var}")
             return None, None
         
         # Extract values for the CONTROL variable (e.g., PRW)
@@ -2110,7 +2169,7 @@ def plot_rain_vs_omega_regression(data_dict, models, crit='all',
     return fig, regression_stats
 
 
-def plot_conditional_rain_distribution(data_dict, models, crit='all',
+def plot_conditional_rain_distribution(data_dict, models, #crit='all',
                                        binned_var='omega850',
                                        bins=None,
                                        n_bins=20, # used when normalized = True (e.g, 10 for deciles)
@@ -2130,6 +2189,7 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
                                        show_bin_separators=True,  
                                        xaxis_multiplier=1,  # multiply bin edges for display
                                        xaxis_units='',      # units to show in label
+                                       rain_var_config=None, # dict mapping rain_var name -> {'label': str, 'scale': float}
                                        legend_fontsize=10, 
                                        ymin=None, 
                                        ymax=None,
@@ -2146,11 +2206,11 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
     Parameters
     ----------
     data_dict : dict
-        Nested dictionary with structure: data_dict[model][criterion][variable]
+        Nested dictionary with structure: data_dict[model][variable] #[criterion]
     models : list of str
         List of model names to plot
-    crit : str or list, default='all'
-        Criterion/criteria to use. If 'all', uses all available criteria.
+    # crit : str or list, default='all'
+    #     Criterion/criteria to use. If 'all', uses all available criteria.
     binned_var : str, default='omega850'
         Variable to bin (x-axis). E.g., 'omega850', 'prw', 'shf', etc.
     bins : array-like
@@ -2213,7 +2273,7 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
     # 1. Determine constraint variable range
     if manual_constrain_limits is None:
         print(f"Using auto-calculated {constrain_var} overlap range...")
-        constrain_limits, _ = get_common_overlap(data_dict, models, crit=crit, var=constrain_var)
+        constrain_limits, _ = get_common_overlap(data_dict, models, var=constrain_var) #crit=crit, 
         print(f"{constrain_var} overlap range: {constrain_limits[0]:.2f} - {constrain_limits[1]:.2f}")
     else:
         constrain_limits = manual_constrain_limits
@@ -2226,43 +2286,43 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
     model_sample_counts = {}
     
     for model in models:
-        if crit == 'all':
-            criteria_list = list(data_dict[model].keys())
-        else:
-            criteria_list = [crit] if isinstance(crit, str) else crit
+        # if crit == 'all':
+        #     criteria_list = list(data_dict[model].keys())
+        # else:
+        #     criteria_list = [crit] if isinstance(crit, str) else crit
         
         model_dfs = []
-        for c in criteria_list:
-            if c not in data_dict[model]:
-                continue
-            
-            # Get constraint variable data
-            df_constrain = data_dict[model][c][constrain_var]
-            # Get binned variable data
-            df_binned = data_dict[model][c][binned_var]
-            
-            # Filter by radius and time
-            f_constrain = df_constrain[(df_constrain.radius == radius) & 
-                                       (df_constrain.time_offset_hours == time)]
-            f_binned = df_binned[(df_binned.radius == radius) & 
-                                 (df_binned.time_offset_hours == time)]
-            
-            # Merge on track_id
-            merged = pd.merge(
-                f_constrain[['track_id', 'mean', rain_var]], 
-                f_binned[['track_id', 'mean']], 
-                on='track_id', 
-                suffixes=('_constrain', '_binned')
-            )
-            
-            # Apply constraint
-            subset = merged[
-                (merged['mean_constrain'] >= constrain_limits[0]) & 
-                (merged['mean_constrain'] <= constrain_limits[1])
-            ].copy()
-            
-            subset.rename(columns={'mean_binned': 'binned_value'}, inplace=True)
-            model_dfs.append(subset)
+        # for c in criteria_list:
+        # if c not in data_dict[model]:
+        #     continue
+        
+        # Get constraint variable data
+        df_constrain = data_dict[model][constrain_var] #[c]
+        # Get binned variable data
+        df_binned = data_dict[model][binned_var] #[c]
+        
+        # Filter by radius and time
+        f_constrain = df_constrain[(df_constrain.radius == radius) & 
+                                   (df_constrain.time_offset_hours == time)]
+        f_binned = df_binned[(df_binned.radius == radius) & 
+                             (df_binned.time_offset_hours == time)]
+        
+        # Merge on track_id
+        merged = pd.merge(
+            f_constrain[['track_id', 'mean', rain_var]], 
+            f_binned[['track_id', 'mean']], 
+            on='track_id', 
+            suffixes=('_constrain', '_binned')
+        )
+        
+        # Apply constraint
+        subset = merged[
+            (merged['mean_constrain'] >= constrain_limits[0]) & 
+            (merged['mean_constrain'] <= constrain_limits[1])
+        ].copy()
+        
+        subset.rename(columns={'mean_binned': 'binned_value'}, inplace=True)
+        model_dfs.append(subset)
         
         if model_dfs:
             combined = pd.concat(model_dfs, ignore_index=True)
@@ -2426,7 +2486,7 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
     # 4. Create figure with joint plot layout
     fig = plt.figure(figsize=figsize)
     gs = fig.add_gridspec(2, 2, width_ratios=[4, 1], height_ratios=[1, 4],
-                          hspace=0.1, wspace=0.05)
+                          hspace=0.14, wspace=0.05)
     
     ax_main = fig.add_subplot(gs[1, 0])     # Main scatter plot
     ax_top = fig.add_subplot(gs[0, 0], sharex=ax_main)  # Binned var distribution
@@ -2454,7 +2514,7 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
     ax_top.tick_params(axis='x', labelbottom=False)
     ax_top.grid(True, linestyle=':', alpha=0.6, axis='x')
     ax_top.legend().set_visible(False)
-    ax_top.set_title(f'{binned_var} Distribution', fontsize=11)
+    ax_top.set_title('a) B$_{L,subsat}$ distribution', fontsize=11, loc = 'left')
     
     # 6. Plot MAIN: Scatter with error bars and horizontal offsets
     
@@ -2491,7 +2551,8 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
         
         model_label = MODEL_STYLES[model]['label']
         n_samples = model_sample_counts[model]
-        label_with_count = f"{model_label} (N={n_samples})"
+        # label_with_count = f"{model_label} (N={n_samples})"
+        label_with_count = f"{model_label}"
         
         # Apply horizontal offset
         x_positions = model_data['bin_center'].values + model_to_offset[model]
@@ -2540,13 +2601,15 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
             else:
                 bin_labels.append(f"{display_center:.0f}")
     
-    # Scale y-axis by dividing by 10000
+    # Resolve y-axis label and scale from rain_var_config
     from matplotlib.ticker import FuncFormatter
-    
-    if not normalize_y:
-        def format_yticks(value, pos):
-            return f'{value/10000:.0f}'
-    
+    _cfg = (rain_var_config or {}).get(rain_var, {})
+    _yaxis_scale = _cfg.get('scale', 1)
+    _yaxis_label = _cfg.get('label', f"{stat.capitalize()} {rain_var}")
+
+    if not (normalize and normalize_y) and _yaxis_scale != 1:
+        def format_yticks(value, pos, _s=_yaxis_scale):
+            return f'{value/_s:.1f}'
         ax_main.yaxis.set_major_formatter(FuncFormatter(format_yticks))
     
     # Set x-ticks at bin centers with range labels
@@ -2564,18 +2627,16 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
         ax_main.set_xlabel(f"Normalized {binned_var}\n({norm_label})", fontsize=12)
     else:
         if xaxis_units:
-            ax_main.set_xlabel(f"{binned_var} ({xaxis_units})", fontsize=12)
+            # ax_main.set_xlabel(f"{binned_var} ({xaxis_units})", fontsize=12)
+            ax_main.set_xlabel(xaxis_units, fontsize=12)
         else:
             ax_main.set_xlabel(f"{binned_var} (bin ranges)", fontsize=12)
-        # ax_main.set_ylabel(f"{stat.capitalize()} {rain_var} (mm)", fontsize=12)
-        # ax_main.set_ylabel(f"{stat.capitalize()} total MCS precipitation \n (mm, ×10⁴)", fontsize=12)
-
     if normalize and normalize_y:
         norm_label = f"Quantile {lower_quantile:.0%}-{upper_quantile:.0%}" if use_quantile_norm else "Min-Max"
-        ax_main.set_ylabel(f"Normalized {stat} total MCS precipitation \n({norm_label})", fontsize=12)
+        ax_main.set_ylabel(f"Normalized {_yaxis_label}\n({norm_label})", fontsize=12)
     else:
-        # ax_main.set_yscale('log')
-        ax_main.set_ylabel(f"{stat.capitalize()} total MCS precipitation \n (mm, ×10⁴)", fontsize=12)
+        ax_main.set_ylabel(_yaxis_label, fontsize=12)
+    ax_main.set_title('b)Total lifetime MCS precipitation binned by B$_{L,subsat}$', fontsize=11, loc = 'left')
     
     # Apply custom limits
     if ymin is not None or ymax is not None:
@@ -2624,13 +2685,124 @@ def plot_conditional_rain_distribution(data_dict, models, crit='all',
     ax_right.tick_params(axis='y', labelleft=False)
     ax_right.grid(True, linestyle=':', alpha=0.6, axis='y')
     ax_right.legend().set_visible(False)
-    ax_right.set_title('MCS Precip. Dist.', fontsize=10)
+    ax_right.set_title('c) MCS Precip. Dist.', fontsize=10,loc='left')
     
-    # Overall title
-    fig.suptitle(f"{stat.capitalize()} {rain_var} vs {binned_var} "
-                f"({constrain_var}: {constrain_limits[0]:.1f}-{constrain_limits[1]:.1f})", 
-                fontsize=12, y=0.98)
+    # # Overall title
+    # fig.suptitle(f"{stat.capitalize()} {rain_var} vs {binned_var} "
+    #             f"({constrain_var}: {constrain_limits[0]:.1f}-{constrain_limits[1]:.1f})", 
+    #             fontsize=12, y=0.98)
     
     plt.tight_layout()
     
     return fig, final_df
+
+def filter_processed_data_by_rain_percentile(processed_data, models, crit='min2_longremoved',
+                                              percentile_low=0.20, percentile_high=0.80):
+    """
+    Filter processed_data by total_total_rain percentile, computed per model.
+    
+    Returns two dicts (weak_data, strong_data) with the same structure as processed_data,
+    ready to be passed to evolution_by_radius.
+    
+    Parameters:
+    -----------
+    processed_data : dict
+        Nested dict: processed_data[model][crit][var] -> DataFrame
+    models : dict
+        Mapping of plot label -> model key, e.g. {'ICON': 'icon', 'UM': 'um', ...}
+    crit : str
+        Criteria key to use (e.g., 'min2_longremoved')
+    percentile_low : float
+        Lower percentile threshold (e.g., 0.20 for bottom 20%)
+    percentile_high : float
+        Upper percentile threshold (e.g., 0.80 for top 80%)
+    
+    Returns:
+    --------
+    weak_data : dict  -> processed_data[model][crit][var] filtered to weak MCS tracks
+    strong_data : dict -> processed_data[model][crit][var] filtered to strong MCS tracks
+    """
+    weak_data = {}
+    strong_data = {}
+    
+    for label, model_key in models.items():
+        weak_data[label] = {}
+        strong_data[label] = {}
+        
+        model_crit_data = processed_data.get(model_key, {}).get(crit, {})
+        if not model_crit_data:
+            print(f"Warning: No data for {model_key} / {crit}")
+            continue
+        
+        # --- Compute per-model rain thresholds from any available variable ---
+        # total_total_rain is track-level so it's the same across vars; use first available
+        ref_df = next((df for df in model_crit_data.values() if df is not None), None)
+        if ref_df is None:
+            print(f"Warning: All variables None for {model_key} / {crit}")
+            continue
+        
+        # Get unique track-level rain totals (one value per track)
+        track_rain = ref_df.drop_duplicates('track_id')[['track_id', 'total_total_rain']].dropna()
+        
+        low_thresh  = track_rain['total_total_rain'].quantile(percentile_low)
+        high_thresh = track_rain['total_total_rain'].quantile(percentile_high)
+        
+        weak_tracks   = track_rain[track_rain['total_total_rain'] <= low_thresh]['track_id']
+        strong_tracks = track_rain[track_rain['total_total_rain'] >= high_thresh]['track_id']
+        
+        print(f"{label}: low_thresh={low_thresh:.2f}, high_thresh={high_thresh:.2f} | "
+              f"weak={len(weak_tracks)}, strong={len(strong_tracks)} tracks")
+        
+        # --- Filter each variable's DataFrame ---
+        for var, df in model_crit_data.items():
+            if df is None:
+                weak_data[label][var] = None
+                strong_data[label][var] = None
+                continue
+            weak_data[label][var]   = df[df['track_id'].isin(weak_tracks)].copy()
+            strong_data[label][var] = df[df['track_id'].isin(strong_tracks)].copy()
+    
+    return weak_data, strong_data
+
+def compute_evolution_difference(evolution_dict_A, evolution_dict_B, label='A - B'):
+    """
+    Compute the difference (A - B) between two evolution dicts 
+    (output of evolution_by_radius), per variable and per time step.
+    
+    Parameters:
+    -----------
+    evolution_dict_A : dict  {var -> DataFrame with columns: radius, time_offset_hours, mean, std, count}
+    evolution_dict_B : dict  same structure
+    
+    Returns:
+    --------
+    diff_dict : dict  {var -> DataFrame} with mean = A.mean - B.mean
+    """
+    diff_dict = {}
+    common_vars = set(evolution_dict_A.keys()) & set(evolution_dict_B.keys())
+    
+    for var in common_vars:
+        df_a = evolution_dict_A[var]
+        df_b = evolution_dict_B[var]
+        
+        if df_a is None or df_b is None:
+            diff_dict[var] = None
+            continue
+        
+        # Merge on radius + time so subtraction is aligned
+        merged = pd.merge(
+            df_a[['radius', 'time_offset_hours', 'mean', 'count']],
+            df_b[['radius', 'time_offset_hours', 'mean', 'count']],
+            on=['radius', 'time_offset_hours'],
+            suffixes=('_a', '_b')
+        )
+        merged['mean'] = merged['mean_a'] - merged['mean_b']
+        # Propagate std assuming independence: std = sqrt(std_a^2/n_a + std_b^2/n_b)
+        # (optional — set to 0 if you don't want shading on the diff plot)
+        merged['std']   = 0.0  
+        merged['count'] = np.minimum(merged['count_a'], merged['count_b'])
+        merged['radius'] = merged['radius']
+        
+        diff_dict[var] = merged[['radius', 'time_offset_hours', 'mean', 'std', 'count']]
+    
+    return diff_dict
