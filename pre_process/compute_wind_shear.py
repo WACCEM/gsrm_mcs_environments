@@ -155,25 +155,29 @@ def apply_model_fixes(ds, model_name):
         print("  IFS model fixes complete")
         sys.stdout.flush()
     
-    # ===== FIX FOR NICAM MODEL =====
-    elif 'lev' in ds.dims:
-        print("  Detected NICAM model: Renaming 'lev' → 'pressure' dimension...")
-        sys.stdout.flush()
+    # ===== FIX FOR PRESSURE DIMENSION NAMES =====
+    # Standardize pressure dimension to 'pressure'
+    if 'lev' in ds.dims:
         ds = ds.rename({'lev': 'pressure'})
-        print("  NICAM model fix complete")
+        print("  Renamed dimension: 'lev' → 'pressure'")
         sys.stdout.flush()
     
-    # ===== FIX FOR SCREAM MODEL =====
-    elif 'level' in ds.dims:
-        print("  Detected SCREAM model: Renaming 'level' → 'pressure' dimension...")
-        sys.stdout.flush()
-        ds = ds.rename({'level': 'pressure'})
-        # SCREAM stores pressure values in 'lev' coordinate
-        if 'lev' in ds.coords:
-            ds = ds.assign_coords(pressure=('pressure', ds.lev.values))
-            ds = ds.drop_vars('lev')
-        print("  SCREAM model fix complete")
-        sys.stdout.flush()
+    # Some models use 'level' instead of 'pressure'
+    if 'level' in ds.dims:
+        # For SCREAM: 'level' dimension needs coordinate from 'lev' variable
+        if 'scream' in model_name.lower():
+            ds = ds.rename({'level': 'pressure'})
+            print("  Renamed dimension: 'level' → 'pressure' (SCREAM)")
+            if 'lev' in ds.data_vars or 'lev' in ds.coords:
+                ds = ds.assign_coords(pressure=('pressure', ds.lev.values))
+                ds = ds.drop_vars('lev')
+                print("  Assigned pressure coordinate from 'lev' variable")
+            sys.stdout.flush()
+        # For ERA5 and other models: 'level' is already the pressure coordinate
+        else:
+            ds = ds.rename({'level': 'pressure'})
+            print("  Renamed dimension: 'level' → 'pressure'")
+            sys.stdout.flush()
     
     return ds
 
@@ -233,9 +237,19 @@ def clean_attrs_for_netcdf(ds):
 
 
 def process_month_data(ds_month_year, year_val, month, original_history, new_history, 
-                      out_dir, model_name, time_res, zoom):
+                      out_dir, model_name, time_res, zoom, 
+                      low_shear_ranges, deep_shear_ranges):
     """
     Process one month of data: compute wind shear and save to netCDF.
+    
+    Parameters:
+    -----------
+    low_shear_ranges : list of tuples
+        List of (lower_hPa, upper_hPa) tuples for low-level shear
+        e.g., [(975, 800), (1000, 800)]
+    deep_shear_ranges : list of tuples
+        List of (lower_hPa, upper_hPa) tuples for deep-layer shear
+        e.g., [(850, 400)]
     """
     print(f"\nProcessing {year_val}-{month:02d}...")
     sys.stdout.flush()
@@ -258,97 +272,129 @@ def process_month_data(ds_month_year, year_val, month, original_history, new_his
     
     pressure_coord = ds_month_year['pressure']
     
-    # Normalize pressure levels to dataset units
-    low_shear_levels_hPa = [1000, 400]   # Low-shear: 1000 hPa - 400 hPa
-    deep_shear_levels_hPa = [850, 100]   # Deep-shear: 850 hPa - 100 hPa
+    # Store all computed variables
+    output_vars = {}
     
-    low_shear_levels, units = normalize_pressure_levels(low_shear_levels_hPa, pressure_coord)
-    deep_shear_levels, _ = normalize_pressure_levels(deep_shear_levels_hPa, pressure_coord)
+    # ===== COMPUTE LOW SHEAR for all specified ranges =====
+    if low_shear_ranges:
+        print(f"  Computing low-shear for {len(low_shear_ranges)} range(s)...")
+        sys.stdout.flush()
+        
+        for lower_hPa, upper_hPa in low_shear_ranges:
+            print(f"    Range: {upper_hPa} hPa - {lower_hPa} hPa")
+            sys.stdout.flush()
+            
+            # Normalize pressure levels to dataset units
+            levels_dataset, units = normalize_pressure_levels([lower_hPa, upper_hPa], pressure_coord)
+            
+            try:
+                # Get wind components at both levels
+                ua_lower = ds_month_year['ua'].sel(pressure=levels_dataset[0], method='nearest')
+                va_lower = ds_month_year['va'].sel(pressure=levels_dataset[0], method='nearest')
+                ua_upper = ds_month_year['ua'].sel(pressure=levels_dataset[1], method='nearest')
+                va_upper = ds_month_year['va'].sel(pressure=levels_dataset[1], method='nearest')
+                
+                # Compute shear
+                shear_mag, shear_dir = compute_wind_shear(ua_upper, va_upper, ua_lower, va_lower)
+                
+                # Create variable names with pressure level information
+                var_suffix = f"_{lower_hPa}hPa-{upper_hPa}hPa"
+                mag_varname = f"low_shear_magnitude{var_suffix}"
+                dir_varname = f"low_shear_direction{var_suffix}"
+                
+                # Add attributes
+                shear_mag.attrs.update({
+                    'long_name': f'Low-Level Wind Shear Magnitude ({upper_hPa}-{lower_hPa} hPa)',
+                    'units': 'm s-1',
+                    'description': f'Magnitude of wind difference between {upper_hPa} hPa and {lower_hPa} hPa',
+                    'formula': f'sqrt((u{upper_hPa}-u{lower_hPa})^2 + (v{upper_hPa}-v{lower_hPa})^2)',
+                    'pressure_levels_hPa': f'{lower_hPa},{upper_hPa}'
+                })
+                
+                shear_dir.attrs.update({
+                    'long_name': f'Low-Level Wind Shear Direction ({upper_hPa}-{lower_hPa} hPa)',
+                    'units': 'degrees',
+                    'description': f'Direction of wind shear vector ({upper_hPa} hPa - {lower_hPa} hPa)',
+                    'convention': 'Meteorological (0° = North, clockwise)',
+                    'pressure_levels_hPa': f'{lower_hPa},{upper_hPa}'
+                })
+                
+                output_vars[mag_varname] = shear_mag
+                output_vars[dir_varname] = shear_dir
+                
+                print(f"      ✓ {mag_varname}, {dir_varname}")
+                
+            except Exception as e:
+                print(f"      ✗ ERROR: {e}")
+        
+        sys.stdout.flush()
     
-    # ===== COMPUTE LOW SHEAR (400 hPa - 1000 hPa) =====
-    print(f"  Computing low-shear (400 hPa - 1000 hPa)...")
-    sys.stdout.flush()
-    
-    try:
-        ua_1000 = ds_month_year['ua'].sel(pressure=low_shear_levels[0], method='nearest')
-        va_1000 = ds_month_year['va'].sel(pressure=low_shear_levels[0], method='nearest')
-        ua_400 = ds_month_year['ua'].sel(pressure=low_shear_levels[1], method='nearest')
-        va_400 = ds_month_year['va'].sel(pressure=low_shear_levels[1], method='nearest')
+    # ===== COMPUTE DEEP SHEAR for all specified ranges =====
+    if deep_shear_ranges:
+        print(f"  Computing deep-shear for {len(deep_shear_ranges)} range(s)...")
+        sys.stdout.flush()
         
-        low_shear_mag, low_shear_dir = compute_wind_shear(ua_400, va_400, ua_1000, va_1000)
+        for lower_hPa, upper_hPa in deep_shear_ranges:
+            print(f"    Range: {upper_hPa} hPa - {lower_hPa} hPa")
+            sys.stdout.flush()
+            
+            # Normalize pressure levels to dataset units
+            levels_dataset, units = normalize_pressure_levels([lower_hPa, upper_hPa], pressure_coord)
+            
+            try:
+                # Get wind components at both levels
+                ua_lower = ds_month_year['ua'].sel(pressure=levels_dataset[0], method='nearest')
+                va_lower = ds_month_year['va'].sel(pressure=levels_dataset[0], method='nearest')
+                ua_upper = ds_month_year['ua'].sel(pressure=levels_dataset[1], method='nearest')
+                va_upper = ds_month_year['va'].sel(pressure=levels_dataset[1], method='nearest')
+                
+                # Compute shear
+                shear_mag, shear_dir = compute_wind_shear(ua_upper, va_upper, ua_lower, va_lower)
+                
+                # Create variable names with pressure level information
+                var_suffix = f"_{lower_hPa}hPa-{upper_hPa}hPa"
+                mag_varname = f"deep_shear_magnitude{var_suffix}"
+                dir_varname = f"deep_shear_direction{var_suffix}"
+                
+                # Add attributes
+                shear_mag.attrs.update({
+                    'long_name': f'Deep-Layer Wind Shear Magnitude ({upper_hPa}-{lower_hPa} hPa)',
+                    'units': 'm s-1',
+                    'description': f'Magnitude of wind difference between {upper_hPa} hPa and {lower_hPa} hPa',
+                    'formula': f'sqrt((u{upper_hPa}-u{lower_hPa})^2 + (v{upper_hPa}-v{lower_hPa})^2)',
+                    'pressure_levels_hPa': f'{lower_hPa},{upper_hPa}'
+                })
+                
+                shear_dir.attrs.update({
+                    'long_name': f'Deep-Layer Wind Shear Direction ({upper_hPa}-{lower_hPa} hPa)',
+                    'units': 'degrees',
+                    'description': f'Direction of wind shear vector ({upper_hPa} hPa - {lower_hPa} hPa)',
+                    'convention': 'Meteorological (0° = North, clockwise)',
+                    'pressure_levels_hPa': f'{lower_hPa},{upper_hPa}'
+                })
+                
+                output_vars[mag_varname] = shear_mag
+                output_vars[dir_varname] = shear_dir
+                
+                print(f"      ✓ {mag_varname}, {dir_varname}")
+                
+            except Exception as e:
+                print(f"      ✗ ERROR: {e}")
         
-        low_shear_mag.attrs.update({
-            'long_name': 'Low-Level Wind Shear Magnitude (400-1000 hPa)',
-            'units': 'm s-1',
-            'description': 'Magnitude of wind difference between 400 hPa and 1000 hPa',
-            'formula': 'sqrt((u400-u1000)^2 + (v400-v1000)^2)'
-        })
-        
-        low_shear_dir.attrs.update({
-            'long_name': 'Low-Level Wind Shear Direction (400-1000 hPa)',
-            'units': 'degrees',
-            'description': 'Direction of wind shear vector (400 hPa - 1000 hPa)',
-            'convention': 'Meteorological (0° = North, clockwise)'
-        })
-        
-        print(f"    Low-shear computed successfully")
-    except Exception as e:
-        print(f"    ERROR computing low-shear: {e}")
-        low_shear_mag = None
-        low_shear_dir = None
-    
-    sys.stdout.flush()
-    
-    # ===== COMPUTE DEEP SHEAR (850 hPa - 100 hPa) =====
-    print(f"  Computing deep-shear (850 hPa - 100 hPa)...")
-    sys.stdout.flush()
-    
-    try:
-        ua_850 = ds_month_year['ua'].sel(pressure=deep_shear_levels[0], method='nearest')
-        va_850 = ds_month_year['va'].sel(pressure=deep_shear_levels[0], method='nearest')
-        ua_100 = ds_month_year['ua'].sel(pressure=deep_shear_levels[1], method='nearest')
-        va_100 = ds_month_year['va'].sel(pressure=deep_shear_levels[1], method='nearest')
-        
-        deep_shear_mag, deep_shear_dir = compute_wind_shear(ua_100, va_100, ua_850, va_850)
-        
-        deep_shear_mag.attrs.update({
-            'long_name': 'Deep-Level Wind Shear Magnitude (850-100 hPa)',
-            'units': 'm s-1',
-            'description': 'Magnitude of wind difference between 100 hPa and 850 hPa',
-            'formula': 'sqrt((u100-u850)^2 + (v100-v850)^2)'
-        })
-        
-        deep_shear_dir.attrs.update({
-            'long_name': 'Deep-Level Wind Shear Direction (850-100 hPa)',
-            'units': 'degrees',
-            'description': 'Direction of wind shear vector (100 hPa - 850 hPa)',
-            'convention': 'Meteorological (0° = North, clockwise)'
-        })
-        
-        print(f"    Deep-shear computed successfully")
-    except Exception as e:
-        print(f"    ERROR computing deep-shear: {e}")
-        deep_shear_mag = None
-        deep_shear_dir = None
-    
-    sys.stdout.flush()
+        sys.stdout.flush()
     
     # ===== SAVE TO NETCDF =====
-    output_vars = {}
-    if low_shear_mag is not None:
-        output_vars['low_shear_magnitude'] = low_shear_mag
-        output_vars['low_shear_direction'] = low_shear_dir
-    if deep_shear_mag is not None:
-        output_vars['deep_shear_magnitude'] = deep_shear_mag
-        output_vars['deep_shear_direction'] = deep_shear_dir
-    
     if not output_vars:
         print("  No shear variables computed, skipping file output")
         sys.stdout.flush()
         return
     
     output_ds = xr.Dataset(output_vars)
-    out_file = os.path.join(out_dir, f"{model_name}_wind_shear_hp{zoom}_{time_res}.{year_val}{str(month).zfill(2)}.nc")
+    
+    # Handle None values in time_res for NetCDF serialization
+    time_res_str = time_res if time_res is not None else "N/A"
+    
+    out_file = os.path.join(out_dir, f"{model_name}_wind_shear_hp{zoom}_{time_res_str}.{year_val}{str(month).zfill(2)}.nc")
     
     # Handle existing files: append new variables if file exists
     if os.path.exists(out_file):
@@ -365,7 +411,7 @@ def process_month_data(ds_month_year, year_val, month, original_history, new_his
                 v.attrs.update({
                     "history": f"{new_history}; {original_history}",
                     "source_model": model_name,
-                    "time_resolution": time_res,
+                    "time_resolution": time_res_str,
                     "healpix_zoom": zoom,
                     "processing_script": "compute_wind_shear.py"
                 })
@@ -378,7 +424,7 @@ def process_month_data(ds_month_year, year_val, month, original_history, new_his
         output_ds.attrs.update({
             "history": f"{new_history}; {original_history}",
             "source_model": model_name,
-            "time_resolution": time_res,
+            "time_resolution": time_res_str,
             "healpix_zoom": zoom,
             "processing_script": "compute_wind_shear.py",
             "description": "Wind shear computed between pressure levels"
@@ -399,17 +445,21 @@ def main():
     # Input/output options
     parser.add_argument('--catalog_url', 
                         default="https://digital-earths-global-hackathon.github.io/catalog/catalog.yaml",
-                        help='URL of the intake catalog')
+                        help='URL of the intake catalog (not used with --zarr_path)')
     parser.add_argument('--current_location', default="NERSC", 
-                        help='Current location in catalog (NERSC or online)')
+                        help='Current location in catalog (NERSC or online) (not used with --zarr_path)')
     parser.add_argument('--catalog_model', default="scream_ne120", 
-                        help='Model name in the catalog')
+                        help='Model name in the catalog (not used with --zarr_path)')
     parser.add_argument('--model_time_freq', default=None,
                         help='Model output time frequency (e.g., "1H", "3H", "6H") - used to subsample track time steps')
     parser.add_argument('--catalog_params', default='{"zoom": 8}', 
-                        help='JSON string of catalog parameters')
-    # parser.add_argument('--zoom', type=int, default=8, 
-    #                     help='HEALPix zoom level')
+                        help='JSON string of catalog parameters (not used with --zarr_path)')
+    parser.add_argument('--zarr_path', default=None,
+                        help='Path to zarr file for direct loading (e.g., ERA5). '
+                             'If provided, catalog arguments are ignored. '
+                             'Example: /pscratch/sd/w/wcmca1/hackathon/healpix/era5/era5_3H_zoom8_20190101_20211231_v0.zarr')
+    parser.add_argument('--zarr_model_name', default='era5',
+                        help='Model name for zarr files (used for output naming and model-specific fixes). Default: era5')
     parser.add_argument('--output_dir', required=True, 
                         help='Output directory for results')
     
@@ -417,7 +467,50 @@ def main():
     parser.add_argument('--start_date', help='Start date (YYYY-MM-DD)')
     parser.add_argument('--end_date', help='End date (YYYY-MM-DD)')
     
+    # Pressure level options
+    parser.add_argument('--low_shear_levels', default='975,800',
+                        help='Pressure levels for low-level shear (format: "lower,upper" or multiple ranges separated by semicolons). '
+                             'Default: "975,800" (975-800 hPa). '
+                             'Example for multiple ranges: "1000,800;975,800"')
+    parser.add_argument('--deep_shear_levels', default='850,400',
+                        help='Pressure levels for deep-layer shear (format: "lower,upper" or multiple ranges separated by semicolons). '
+                             'Default: "850,400" (850-400 hPa). '
+                             'Example for multiple ranges: "850,400;850,200"')
+    
     args = parser.parse_args()
+    
+    # Parse pressure level ranges
+    def parse_pressure_ranges(range_string):
+        """
+        Parse pressure level ranges from string.
+        
+        Format: "lower,upper" or "lower1,upper1;lower2,upper2;..."
+        Returns: list of (lower, upper) tuples
+        
+        Example:
+            "975,800" -> [(975, 800)]
+            "1000,800;975,800" -> [(1000, 800), (975, 800)]
+        """
+        if not range_string:
+            return []
+        
+        ranges = []
+        for range_spec in range_string.split(';'):
+            parts = range_spec.strip().split(',')
+            if len(parts) == 2:
+                try:
+                    lower = int(parts[0].strip())
+                    upper = int(parts[1].strip())
+                    ranges.append((lower, upper))
+                except ValueError:
+                    print(f"WARNING: Invalid pressure range '{range_spec}', skipping")
+            else:
+                print(f"WARNING: Invalid pressure range format '{range_spec}', expected 'lower,upper'")
+        
+        return ranges
+    
+    low_shear_ranges = parse_pressure_ranges(args.low_shear_levels)
+    deep_shear_ranges = parse_pressure_ranges(args.deep_shear_levels)
     
     # Create output directory
     os.makedirs(args.output_dir, exist_ok=True)
@@ -432,14 +525,19 @@ def main():
     print(f"Output directory: {args.output_dir}")
     if args.start_date and args.end_date:
         print(f"Date range: {args.start_date} to {args.end_date}")
+    print(f"\nPressure level ranges:")
+    if low_shear_ranges:
+        print(f"  Low-level shear:  {low_shear_ranges}")
+    if deep_shear_ranges:
+        print(f"  Deep-layer shear: {deep_shear_ranges}")
     print("=" * 70)
     sys.stdout.flush()
     
-    # Load catalog and dataset
-    print("\nLoading catalog and dataset...")
-    sys.stdout.flush()
-
-    # Parse catalog parameters
+    # =================================================================
+    # LOAD DATASET: Either from zarr file or catalog
+    # =================================================================
+    
+    # Parse catalog parameters (for zoom level)
     try:
         catalog_params = json.loads(args.catalog_params)
         zoom_level = catalog_params.get('zoom', 'unknown')
@@ -447,56 +545,81 @@ def main():
         catalog_params = {'zoom': 8}
         zoom_level = 8
     
-    # Open catalog and get dataset
-    print(f"Opening catalog from {args.catalog_url}")
-    sys.stdout.flush()
-    cat = intake.open_catalog(args.catalog_url)[args.current_location]
+    if args.zarr_path:
+        # Direct zarr loading (e.g., ERA5, observations)
+        print(f"\nLoading dataset from zarr file: {args.zarr_path}")
+        sys.stdout.flush()
+        
+        ds = xr.open_dataset(args.zarr_path, engine='zarr')
+        ds = ds.pipe(egh.attach_coords, signed_lon=True)
+        
+        # Convert time coordinate
+        ds['time'] = xr.decode_cf(ds).indexes['time']
+        
+        # Apply model-specific fixes
+        model_name = args.zarr_model_name
+        ds = apply_model_fixes(ds, model_name)
+        
+        print(f"Loaded zarr dataset: {model_name}")
+        print(f"Time range: {ds.time.values[0]} to {ds.time.values[-1]}")
+        print(f"Available variables: {list(ds.data_vars)}")
+        sys.stdout.flush()
+        
+    else:
+        # Catalog loading (e.g., SCREAM, ICON, IFS, NICAM, UM)
+        print("\nLoading catalog and dataset...")
+        sys.stdout.flush()
+        
+        # Open catalog and get dataset
+        print(f"Opening catalog from {args.catalog_url}")
+        sys.stdout.flush()
+        cat = intake.open_catalog(args.catalog_url)[args.current_location]
 
-    print(f"Loading dataset {args.catalog_model}...")
-    sys.stdout.flush()
+        print(f"Loading dataset {args.catalog_model}...")
+        sys.stdout.flush()
 
-    # Add retry logic for dataset opening (handles intermittent 502 errors for IFS)
-    max_retries = 10
-    retry_delay = 10  # seconds
-    
-    for attempt in range(max_retries):
-        try:
-            ds = cat[args.catalog_model](**catalog_params).to_dask().pipe(
-                egh.attach_coords, signed_lon=True
-            )
-            # ds = ds.assign_coords(time=convert_time(ds.time.values))
-            # Resample IMMEDIATELY for IFS
-            if args.catalog_model.startswith('ifs'):
-                print(f"Resampling IFS data from hourly to {args.model_time_freq}...")
-                ds = ds.resample(time=args.model_time_freq).first()
-                print(f"After resampling: {len(ds.time)} time steps")
+        # Add retry logic for dataset opening (handles intermittent 502 errors for IFS)
+        max_retries = 10
+        retry_delay = 10  # seconds
+        
+        for attempt in range(max_retries):
+            try:
+                ds = cat[args.catalog_model](**catalog_params).to_dask().pipe(
+                    egh.attach_coords, signed_lon=True
+                )
+                
+                # Resample IMMEDIATELY for IFS
+                if args.catalog_model.startswith('ifs'):
+                    print(f"Resampling IFS data from hourly to {args.model_time_freq}...")
+                    ds = ds.resample(time=args.model_time_freq).first()
+                    print(f"After resampling: {len(ds.time)} time steps")
 
-            print(f"Dataset loaded successfully")
-            sys.stdout.flush()
-            break
-        except Exception as e:
-            if attempt < max_retries - 1:
-                print(f"WARNING: Failed to load dataset (attempt {attempt + 1}/{max_retries}): {e}")
-                print(f"Retrying in {retry_delay} seconds...")
+                print(f"Dataset loaded successfully")
                 sys.stdout.flush()
-                time.sleep(retry_delay)
-                retry_delay *= 2  # Exponential backoff
-            else:
-                print(f"ERROR: Failed to load dataset after {max_retries} attempts: {e}")
-                sys.stdout.flush()
-                raise
-    
-    # Convert time coordinate
-    ds['time'] = xr.decode_cf(ds).indexes['time']
+                break
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    print(f"WARNING: Failed to load dataset (attempt {attempt + 1}/{max_retries}): {e}")
+                    print(f"Retrying in {retry_delay} seconds...")
+                    sys.stdout.flush()
+                    time.sleep(retry_delay)
+                    retry_delay *= 2  # Exponential backoff
+                else:
+                    print(f"ERROR: Failed to load dataset after {max_retries} attempts: {e}")
+                    sys.stdout.flush()
+                    raise
+        
+        # Convert time coordinate
+        ds['time'] = xr.decode_cf(ds).indexes['time']
+        
+        # Apply model-specific fixes
+        model_name = args.catalog_model
+        ds = apply_model_fixes(ds, model_name)
 
     
     print(f"Dataset loaded. Dimensions: {dict(ds.dims)}")
     print(f"Available variables: {list(ds.data_vars)}")
     sys.stdout.flush()
-    
-    # Apply model-specific fixes
-    ds = apply_model_fixes(ds, args.catalog_model)
-    
     
     # Filter by date range if provided
     if args.start_date and args.end_date:
@@ -520,8 +643,9 @@ def main():
             process_month_data(
                 ds_month_year, year_val, month, 
                 original_history, new_history,
-                args.output_dir, args.catalog_model, 
-                args.model_time_freq, zoom_level
+                args.output_dir, model_name, 
+                args.model_time_freq, zoom_level,
+                low_shear_ranges, deep_shear_ranges
             )
     
     print("\n" + "=" * 70)

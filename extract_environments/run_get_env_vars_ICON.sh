@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH -N 1
 #SBATCH -C cpu
-#SBATCH -q debug
+#SBATCH -q debug 
 #SBATCH -t 00:30:00
 #SBATCH -J extract_icon
 #SBATCH -A m1867
@@ -14,7 +14,7 @@ conda activate /global/common/software/m1867/python/lp_env/easy
 # Set up paths and parameters
 ROOT_DIR="/global/cfs/cdirs/m4581/gsharing/hackathon"
 TRACK_FILE="${ROOT_DIR}/tracking/mcs/icon_d3hp003/stats/mcs_tracks_final_20200102.0000_20201231.2330.nc" #ICON
-OUTPUT_DIR="/pscratch/sd/p/paccini/temp/hackathon/updated_environmental_variables/ICON_all"
+OUTPUT_DIR="/pscratch/sd/p/paccini/temp/hackathon/updated_environmental_variables/ICON_all/resampled_3h/"
 
 # PRECOMPUTED LAND FRACTION DATA (from get_land_fractions.py output)
 LAND_FRACTION_FILE="" #/pscratch/sd/p/paccini/temp/hackathon/updated_land_fractions/mcs_land_fractions_icon_d3hp003_zoom8_summary.parquet" # for ICON
@@ -28,7 +28,7 @@ mkdir -p $OUTPUT_DIR
 CATALOG_URL="https://digital-earths-global-hackathon.github.io/catalog/catalog.yaml"
 CURRENT_LOCATION="NERSC" 
 CATALOG_MODEL="icon_d3hp003" 
-CATALOG_PARAMS='{"zoom": 8, time="PT3H" }'  # For 3D ICON data, use: '{"zoom": 8, time="PT6H",time_method='inst'}'
+CATALOG_PARAMS='{"zoom": 8, "time": "PT6H", "time_method": "inst"}'  # For 3D ICON output, use: '{"zoom": 8, "time": "PT6H", "time_method": "inst"}', use "PT3H" for 2D output
 
 # Set spatial bounds
 MIN_LAT="-90"
@@ -37,7 +37,7 @@ MIN_LON="-180"
 MAX_LON="180"
 
 # Set radii for circular areas (in degrees)
-RADII="5,3.5,2"
+RADII="2"
 
 # Set track latitude/longitude variables
 LAT_VAR="meanlat"
@@ -47,24 +47,26 @@ LON_VAR="meanlon"
 LAND_THRESHOLD=""  # Leave empty to process all tracks, or set value like "0.1" for ocean only
 HOURS_BEFORE_INIT="24"  # Extract 24 hours before track initiation
 BATCH_SIZE="500"
-MODEL_TIME_FREQ="3H"  # Model output frequency (1H, 3H, 6H, etc.) - ICON is 6-hourly for 3D
+MODEL_TIME_FREQ="6H"  # Model output frequency (1H, 3H, 6H, etc.) - ICON is 6-hourly for 3D
 
 # Pre-computed variable options (leave empty if not using pre-computed data)
-PRECOMPUTED_DIR=""  # Directory with pre-computed files: /pscratch/sd/p/paccini/temp/hackathon/wind_shear/ICON
-PRECOMPUTED_PATTERN=""  # Filename pattern (optional), e.g. "icon_d3hp003_wind_shear_hp8_6H"
-TIME_RES=""  # Time resolution of pre-computed files, e.g. "PT6H"
+# PRECOMPUTED_DIR="/pscratch/sd/p/paccini/temp/hackathon/new_wind_shear/ICON"  # Directory with pre-computed files: /pscratch/sd/p/paccini/temp/hackathon/new_wind_shear/ICON, /global/cfs/cdirs/wcm_shr/hk25/output_buoyancy/icon_d3hp003/
+# PRECOMPUTED_PATTERN="icon_d3hp003_wind_shear_hp8_6H"  # Filename pattern (optional), e.g. "icon_d3hp003_wind_shear_hp8_6H", "icon_d3hp003_2layers_BLcomponents_hp8_6H"
+# TIME_RES="PT6H"  # Time resolution of pre-computed files= "PT6H". Variables are: "deep_shear_magnitude", "low_shear_magnitude"
 
 # 3D variable options (for pressure level data)
-PRESSURE_LEVELS=("")  # For 3D variables, specify levels: "850,500,300"
-CONVERT_WA_TO_OMEGA=""  # Set to "--convert_wa_to_omega" to convert wa to omega
+PRESSURE_LEVELS=("500")  # For 3D variables, specify levels: "850,800,750,700,600,500"
+CONVERT_WA_TO_OMEGA="--convert_wa_to_omega"  # Set to "--convert_wa_to_omega" to convert wa to omega
 
 # Set variables to extract
-VARIABLES=("hfssd" "huss")  # Add more as needed: "tas" "hflsd" "clt"  "prw"
+# VARIABLES=("low_shear_magnitude_975hPa-800hPa" "deep_shear_magnitude_850hPa-400hPa")  # Add more as needed: "tas" "hflsd" "clt"   "hfssd" "huss" "wa" "hus"
 # VARIABLES=("tas") #"wa, hur, prw , hflsd, hfssd
+VARIABLES=("wa" "hus")
+# VARIABLES=("BL_TOT" "BL_CAPE" "BL_SUBSAT") #"thetae_bl" "thetae_lt_sat"
 # ===== EXAMPLE: Extract omega at 850 hPa from ICON =====
 # Uncomment these lines to extract omega at 850 hPa:
 # CATALOG_MODEL="icon_d3hp003"
-# CATALOG_PARAMS='{"zoom": 8, time="PT6H",time_method='inst'}'  # Required for 3D data
+# CATALOG_PARAMS='{"zoom": 8, "time":"PT6H","time_method":"inst"}'  # Required for 3D data
 # VARIABLES=("wa")  # Process vertical velocity
 # PRESSURE_LEVELS="850"  # Extract at 850 hPa
 # CONVERT_WA_TO_OMEGA="--convert_wa_to_omega"  # Convert wa to omega
@@ -72,7 +74,7 @@ VARIABLES=("hfssd" "huss")  # Add more as needed: "tas" "hflsd" "clt"  "prw"
 
 # ===== EXAMPLE: Extract multiple 3D variables at multiple levels =====
 # CATALOG_MODEL="icon_d3hp003"
-# CATALOG_PARAMS='{"zoom": 8, time="PT6H",time_method='inst'}'
+# CATALOG_PARAMS='{"zoom": 8, "time":"PT6H","time_method":"inst"}'
 # VARIABLES=("wa" "hus" "ta")
 # PRESSURE_LEVELS="850,500,300"  # Extract at these three levels
 # CONVERT_WA_TO_OMEGA="--convert_wa_to_omega"  # Only affects 'wa'
@@ -135,7 +137,7 @@ if [ -n "$MODEL_TIME_FREQ" ]; then
 fi
 
 if [ -n "$LAND_FRACTION_FILE" ] && [ -n "$LAND_THRESHOLD" ]; then
-    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars.py \
+    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars_resample-test.py \
       --catalog_url "$CATALOG_URL" \
       --current_location "$CURRENT_LOCATION" \
       --catalog_model "$CATALOG_MODEL" \
@@ -157,7 +159,7 @@ if [ -n "$LAND_FRACTION_FILE" ] && [ -n "$LAND_THRESHOLD" ]; then
       --land_threshold "$LAND_THRESHOLD" \
       $OPTIONAL_PARAMS
 elif [ -n "$LAND_FRACTION_FILE" ]; then
-    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars.py \
+    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars_resample-test.py \
       --catalog_url "$CATALOG_URL" \
       --current_location "$CURRENT_LOCATION" \
       --catalog_model "$CATALOG_MODEL" \
@@ -178,7 +180,7 @@ elif [ -n "$LAND_FRACTION_FILE" ]; then
       --land_fraction_file "$LAND_FRACTION_FILE" \
       $OPTIONAL_PARAMS
 else
-    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars.py \
+    srun -n 1 -c 32 --cpu_bind=cores python get_env_vars_resample-test.py \
       --catalog_url "$CATALOG_URL" \
       --current_location "$CURRENT_LOCATION" \
       --catalog_model "$CATALOG_MODEL" \
